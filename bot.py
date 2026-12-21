@@ -1,13 +1,18 @@
 
 import os
 import re
+import time
 import asyncio
 import random
 import string
 import logging
 import requests
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup
+)
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -25,38 +30,35 @@ HEADERS = {
 }
 
 FORMATS = {
-    "quad": ("رباعي", 4),
-    "semi3": ("شبه ثلاثي", 4),
-    "triple": ("ثلاثي", 3),
-    "semi2": ("شبه ثنائي", 3),
-    "double": ("ثنائي", 2)
+    "quad": "رباعي",
+    "semi3": "شبه ثلاثي",
+    "triple": "ثلاثي",
+    "semi2": "شبه ثنائي",
+    "double": "ثنائي"
 }
 
 LETTERS = string.ascii_lowercase
 CHARS = string.ascii_lowercase + string.digits
 
+SESSIONS = {}
+
 
 def generate_username(kind):
     if kind == "quad":
-        name = ''.join(random.choices(CHARS, k=4))
+        return ''.join(random.choices(CHARS, k=4))
 
-    elif kind == "semi3":
+    if kind == "semi3":
         a, b, c = random.choices(CHARS, k=3)
-        symbol = random.choice("._")
-        name = a + symbol + b + c
+        return a + random.choice("._") + b + c
 
-    elif kind == "triple":
-        name = ''.join(random.choices(CHARS, k=3))
+    if kind == "triple":
+        return ''.join(random.choices(CHARS, k=3))
 
-    elif kind == "semi2":
+    if kind == "semi2":
         a, b = random.choices(CHARS, k=2)
-        symbol = random.choice("._")
-        name = a + symbol + b
+        return a + random.choice("._") + b
 
-    else:
-        name = ''.join(random.choices(LETTERS, k=2))
-
-    return name
+    return ''.join(random.choices(LETTERS, k=2))
 
 
 def check_username(username):
@@ -66,7 +68,7 @@ def check_username(username):
         response = requests.get(
             url,
             headers=HEADERS,
-            timeout=12,
+            timeout=10,
             allow_redirects=True
         )
 
@@ -74,10 +76,7 @@ def check_username(username):
             return "غير موجود ظاهرياً"
 
         if response.status_code == 200:
-            return "صفحة مستجيبة - يلزم التحقق"
-
-        if response.status_code in (403, 429):
-            return "تعذر الفحص - تقييد من تيك توك"
+            return "موجود أو غير محسوم"
 
         return "غير محسوم"
 
@@ -85,129 +84,223 @@ def check_username(username):
         return "غير محسوم"
 
 
-def menu():
+def main_menu():
     keyboard = [
         [
-            InlineKeyboardButton("رباعي", callback_data="quad"),
-            InlineKeyboardButton("شبه ثلاثي", callback_data="semi3")
+            InlineKeyboardButton("رباعي", callback_data="start_quad"),
+            InlineKeyboardButton("شبه ثلاثي", callback_data="start_semi3")
         ],
         [
-            InlineKeyboardButton("ثلاثي", callback_data="triple"),
-            InlineKeyboardButton("شبه ثنائي", callback_data="semi2")
+            InlineKeyboardButton("ثلاثي", callback_data="start_triple"),
+            InlineKeyboardButton("شبه ثنائي", callback_data="start_semi2")
         ],
         [
-            InlineKeyboardButton("ثنائي", callback_data="double")
+            InlineKeyboardButton("ثنائي", callback_data="start_double")
         ]
     ]
-
     return InlineKeyboardMarkup(keyboard)
+
+
+def scan_controls():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("إيقاف الفحص", callback_data="stop"),
+            InlineKeyboardButton("تحديث", callback_data="refresh")
+        ]
+    ])
+
+
+def render_status(session):
+    return (
+        f"🔎 فحص يوزرات {session['label']}\n\n"
+        f"الحالة: {'يبحث الآن' if session['running'] else 'متوقف'}\n"
+        f"المفحوص: {session['total']}\n"
+        f"غير موجود ظاهرياً: {session['missing']}\n"
+        f"موجود أو غير محسوم: {session['present']}\n"
+        f"تعذر الفحص: {session['errors']}\n\n"
+        f"آخر يوزر: @{session['last'] or '---'}\n\n"
+        "⚠️ غير موجود ظاهرياً لا يعني متاحاً للحجز."
+    )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "مرحباً بك في أداة يوزرات تيك توك\n\nاختر نوع اليوزر:",
-        reply_markup=menu()
+        "أداة يوزرات تيك توك\n\nاختر التصنيف:",
+        reply_markup=main_menu()
     )
 
 
-async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
+async def scan_loop(app, chat_id, message_id, session):
+    while session["running"]:
+        username = generate_username(session["kind"])
 
-    kind = query.data
-
-    if kind not in FORMATS:
-        return
-
-    label, length = FORMATS[kind]
-
-    checked = set()
-    results = {
-        "missing": [],
-        "present": [],
-        "unknown": []
-    }
-
-    total = 0
-    limit = 100
-
-    await query.edit_message_text(
-        f"بدأ البحث عن يوزرات {label}\n\n"
-        "🔄 جاري الفحص...\n"
-        "المفحوص: 0"
-    )
-
-    while total < limit:
-        username = generate_username(kind)
-
-        if username in checked:
+        if username in session["checked"]:
             continue
 
-        checked.add(username)
+        session["checked"].add(username)
 
         status = await asyncio.to_thread(
-            check_username, username
+            check_username,
+            username
         )
 
-        total += 1
+        session["total"] += 1
+        session["last"] = username
 
         if status == "غير موجود ظاهرياً":
-            results["missing"].append(username)
-
-        elif status == "صفحة مستجيبة - يلزم التحقق":
-            results["present"].append(username)
-
-        else:
-            results["unknown"].append(username)
-
-        if total % 5 == 0 or total == limit:
-            progress = (
-                f"🔎 فحص يوزرات {label}\n\n"
-                f"المفحوص: {total}/{limit}\n"
-                f"غير موجود ظاهرياً: {len(results['missing'])}\n"
-                f"صفحات مستجيبة: {len(results['present'])}\n"
-                f"غير محسوم: {len(results['unknown'])}\n\n"
-                "⚠️ النتائج لا تؤكد إمكانية حجز الاسم."
+            session["missing"] += 1
+            session["results"].append(
+                f"🟡 @{username} — غير موجود ظاهرياً"
             )
 
+        elif status == "موجود أو غير محسوم":
+            session["present"] += 1
+            session["results"].append(
+                f"⚪ @{username} — موجود أو غير محسوم"
+            )
+
+        else:
+            session["errors"] += 1
+            session["results"].append(
+                f"⚫ @{username} — تعذر الفحص"
+            )
+
+        if session["total"] % 3 == 0:
+            recent = "\n".join(session["results"][-10:])
+
+            text = render_status(session)
+
+            if recent:
+                text += "\n\nآخر النتائج:\n" + recent
+
             try:
-                await query.edit_message_text(progress)
+                await app.bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=text,
+                    reply_markup=scan_controls()
+                )
             except Exception:
                 pass
 
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(1.5)
 
-    missing = results["missing"][:25]
-    present = results["present"][:15]
-    unknown = results["unknown"][:15]
+    recent = "\n".join(session["results"][-10:])
+    text = render_status(session)
 
-    final = (
-        f"✅ انتهى فحص {label}\n\n"
-        f"إجمالي المفحوص: {total}\n\n"
-        "🟡 غير موجود ظاهرياً:\n"
-        + ("\n".join("@" + x for x in missing) or "لا يوجد")
-        + "\n\n🔵 صفحات مستجيبة:\n"
-        + ("\n".join("@" + x for x in present) or "لا يوجد")
-        + "\n\n⚪ غير محسوم:\n"
-        + ("\n".join("@" + x for x in unknown) or "لا يوجد")
-        + "\n\n⚠️ غير موجود ظاهرياً لا يعني متاحاً للحجز. "
-        "التأكيد النهائي من تيك توك."
-    )
+    if recent:
+        text += "\n\nآخر النتائج:\n" + recent
 
-    await query.message.reply_text(
-        final,
-        reply_markup=menu()
-    )
+    try:
+        await app.bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("استكمال الفحص", callback_data="resume")],
+                [InlineKeyboardButton("القائمة الرئيسية", callback_data="home")]
+            ])
+        )
+    except Exception:
+        pass
+
+
+async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    data = query.data
+
+    if data.startswith("start_"):
+        kind = data.replace("start_", "")
+
+        if user_id in SESSIONS:
+            old = SESSIONS[user_id]
+            old["running"] = False
+
+        session = {
+            "kind": kind,
+            "label": FORMATS[kind],
+            "running": True,
+            "checked": set(),
+            "results": [],
+            "total": 0,
+            "missing": 0,
+            "present": 0,
+            "errors": 0,
+            "last": "",
+            "task": None
+        }
+
+        SESSIONS[user_id] = session
+
+        await query.edit_message_text(
+            render_status(session),
+            reply_markup=scan_controls()
+        )
+
+        session["task"] = asyncio.create_task(
+            scan_loop(
+                context.application,
+                query.message.chat_id,
+                query.message.message_id,
+                session
+            )
+        )
+
+    elif data == "stop":
+        session = SESSIONS.get(user_id)
+
+        if session:
+            session["running"] = False
+
+        await query.answer("تم إيقاف الفحص")
+
+    elif data == "refresh":
+        session = SESSIONS.get(user_id)
+
+        if session:
+            await query.edit_message_text(
+                render_status(session),
+                reply_markup=scan_controls()
+            )
+
+    elif data == "resume":
+        session = SESSIONS.get(user_id)
+
+        if session and not session["running"]:
+            session["running"] = True
+
+            session["task"] = asyncio.create_task(
+                scan_loop(
+                    context.application,
+                    query.message.chat_id,
+                    query.message.message_id,
+                    session
+                )
+            )
+
+            await query.edit_message_text(
+                render_status(session),
+                reply_markup=scan_controls()
+            )
+
+    elif data == "home":
+        await query.edit_message_text(
+            "اختر تصنيف اليوزر:",
+            reply_markup=main_menu()
+        )
 
 
 def main():
     if not TOKEN:
-        raise ValueError("BOT_TOKEN غير موجود")
+        raise ValueError("BOT_TOKEN غير موجود في Secrets")
 
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(scan))
+    app.add_handler(CallbackQueryHandler(callbacks))
 
     app.run_polling()
 
