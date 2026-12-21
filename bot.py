@@ -12,7 +12,8 @@ from telegram.ext import (
     ContextTypes
 )
 
-TOKEN = "PUT_YOUR_BOT_TOKEN_HERE"
+import os
+TOKEN = os.getenv("BOT_TOKEN")
 
 logging.basicConfig(level=logging.INFO)
 
