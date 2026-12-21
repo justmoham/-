@@ -1,8 +1,9 @@
 
+import os
 import logging
 import random
 import string
-import requests
+import asyncio
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -12,35 +13,14 @@ from telegram.ext import (
     ContextTypes
 )
 
-import os
 TOKEN = os.getenv("BOT_TOKEN")
 
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 def generate_username(length):
     chars = string.ascii_lowercase + string.digits + "._"
     return ''.join(random.choices(chars, k=length))
-
-def check_username(username):
-    url = f"https://www.tiktok.com/@{username}"
-
-    try:
-        response = requests.get(
-            url,
-            headers={"User-Agent": "Mozilla/5.0"},
-            timeout=10
-        )
-
-        if response.status_code == 404:
-            return "محتمل التوفر"
-
-        if response.status_code == 200:
-            return "موجود أو محجوز"
-
-        return "تعذّر الفحص"
-
-    except requests.RequestException:
-        return "تعذّر الفحص"
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -64,34 +44,27 @@ async def generate(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     length = int(query.data)
 
-    await query.edit_message_text("جاري توليد وفحص اليوزرات...")
+    await query.edit_message_text("جاري توليد اليوزرات...")
 
-    results = []
-    checked = set()
+    results = set()
 
-    for _ in range(20):
-        username = generate_username(length)
+    while len(results) < 20:
+        results.add(generate_username(length))
 
-        if username in checked:
-            continue
-
-        checked.add(username)
-        status = check_username(username)
-
-        if status == "محتمل التوفر":
-            results.append("@" + username)
-
-    if results:
-        text = "اليوزرات المحتمل توفرها:\n\n" + "\n".join(results)
-    else:
-        text = "ما ظهرت يوزرات محتمل توفرها في هذه الدفعة."
-
-    text += "\n\nملاحظة: النتائج غير مؤكدة. تحقق من تيك توك قبل اعتماد اليوزر."
+    text = "اليوزرات المولّدة:\n\n"
+    text += "\n".join("@" + username for username in sorted(results))
+    text += (
+        "\n\n⚠️ حالة التوفر: غير محسومة."
+        "\nلم يتم التأكد من توفر هذه الأسماء لدى تيك توك."
+    )
 
     await query.message.reply_text(text)
 
 
 def main():
+    if not TOKEN:
+        raise ValueError("BOT_TOKEN غير موجود في GitHub Secrets")
+
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
